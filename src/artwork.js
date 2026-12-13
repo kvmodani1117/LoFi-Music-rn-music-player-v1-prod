@@ -32,3 +32,28 @@ export function artFor(id) {
 export function artForIndex(i) {
   return ART[Math.abs(i) % ART.length];
 }
+
+const fileUriCache = new Map();
+
+/**
+ * A real `file://` copy of the track's artwork, for native code that needs a URL
+ * (lock screen / notification artwork, sharing).
+ *
+ * In Android release builds bundled images are drawable resources named like
+ * `assets_art_art2`, and expo-asset marks them as already "downloaded" with that bare name.
+ * Native code cannot open a bare name, so we ask expo-asset to copy it into the cache.
+ */
+export async function artworkFileUri(id) {
+  const mod = artFor(id);
+  if (fileUriCache.has(mod)) return fileUriCache.get(mod);
+  const { Asset } = require('expo-asset');
+  const asset = Asset.fromModule(mod);
+  if (!asset.localUri || !asset.localUri.includes('://')) {
+    asset.downloaded = false;
+    asset.localUri = null;
+  }
+  await asset.downloadAsync();
+  const uri = asset.localUri && asset.localUri.includes('://') ? asset.localUri : null;
+  if (uri) fileUriCache.set(mod, uri);
+  return uri;
+}
