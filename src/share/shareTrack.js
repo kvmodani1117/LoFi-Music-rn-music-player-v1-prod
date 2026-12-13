@@ -136,8 +136,8 @@ async function taggedAudioFile(track, dir, cover) {
   const src = new File(track.uri);
   const isMp3 = /\.mp3$/i.test(src.name);
   const out = new File(dir, isMp3 ? `${safeName(track.title)}.mp3` : src.name);
-  if (!isMp3 || (src.size ?? 0) > MAX_TAG_BYTES) {
-    await src.copy(out); // other formats: share as they are
+  if (!isMp3 || !cover || (src.size ?? 0) > MAX_TAG_BYTES) {
+    await src.copy(out); // other formats, or no cover: share as they are
     return out;
   }
   const bytes = await src.bytes();
@@ -153,22 +153,68 @@ async function taggedAudioFile(track, dir, cover) {
   return out;
 }
 
+const isCancel = (e) => String(e?.message || e).toLowerCase().includes('cancel');
+const why = (e) => e?.message ?? String(e);
+
 /**
+ * Each step falls back instead of failing the whole share: no artwork → audio only,
+ * tagging fails → plain copy, share library fails → the system share sheet with the original file.
+ * Failures are logged so they show up in `adb logcat` (ReactNativeJS).
+ *
  * @param {'card' | 'audio'} mode card = artwork image + caption + audio, audio = tagged audio only
  */
 export async function shareTrack(track, mode = 'card') {
+  let dir = null;
+  let art = null;
+  let cover = null;
+  let audio = null;
   try {
-    const dir = shareDir();
-    const art = await artworkFile(track, dir);
-    const audio = await taggedAudioFile(track, dir, await art.bytes());
-    const caption = `🎧 ${track.title}\nShared from Lofi Music`;
-    await Share.open(
-      mode === 'card'
-        ? { urls: [art.uri, audio.uri], message: caption, title: track.title, failOnCancel: false }
-        : { url: audio.uri, type: 'audio/mpeg', title: track.title, failOnCancel: false }
-    );
+    dir = shareDir();
   } catch (e) {
-    if (String(e?.message || e).toLowerCase().includes('cancel')) return;
-    Alert.alert('Could not share', e?.message ?? String(e));
+    console.warn('share: cache folder', why(e));
+  }
+  if (dir) {
+    try {
+      art = await artworkFile(track, dir);
+      cover = await art.bytes();
+    } catch (e) {
+      art = null;
+      console.warn('share: artwork', why(e));
+    }
+    try {
+      audio = await taggedAudioFile(track, dir, cover);
+    } catch (e) {
+      console.warn('share: tagging', why(e));
+      try {
+        audio = await taggedAudioFile(track, dir, null);
+      } catch (e2) {
+        console.warn('share: copy', why(e2));
+      }
+    }
+  }
+
+  if (audio) {
+    const caption = `🎧 ${track.title}\nShared from Lofi Music`;
+    try {
+      await Share.open(
+        mode === 'card' && art
+          ? { urls: [art.uri, audio.uri], message: caption, title: track.title, failOnCancel: false }
+          : { url: audio.uri, type: 'audio/*', title: track.title, failOnCancel: false }
+      );
+      return;
+    } catch (e) {
+      if (isCancel(e)) return;
+      console.warn('share: open', why(e));
+    }
+  }
+
+  // Last resort: share the original song file through the system share sheet.
+  try {
+    const Sharing = require('expo-sharing');
+    await Sharing.shareAsync(track.uri, { dialogTitle: track.title });
+  } catch (e) {
+    if (isCancel(e)) return;
+    console.warn('share: fallback', why(e));
+    Alert.alert('Could not share', why(e));
   }
 }
