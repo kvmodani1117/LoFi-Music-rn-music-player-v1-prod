@@ -80,13 +80,6 @@ export function PlayerProvider({ children }) {
   const lastPersist = useRef(0);
   const notifAsked = useRef(false);
   const sourceLenRef = useRef(0); // length of the list the queue was built from (before queue edits)
-  // Songs the user queued by hand. They sit right after the current song, before the rest of the list.
-  const manualRef = useRef(0);
-  const [manualCount, setManualCount] = useState(0);
-  const setManual = useCallback((n) => {
-    manualRef.current = Math.max(0, n);
-    setManualCount(manualRef.current);
-  }, []);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
 
@@ -116,7 +109,6 @@ export function PlayerProvider({ children }) {
       position: position ?? 0,
       source: sourceRef.current,
       sourceLen: sourceLenRef.current,
-      manual: manualRef.current,
     });
   }, []);
 
@@ -141,15 +133,12 @@ export function PlayerProvider({ children }) {
   const onIndexChanged = useCallback(
     (idx) => {
       if (idx === indexRef.current) return;
-      // Moving forward uses up hand-queued songs; any other jump (back, wrap-around) clears them.
-      const step = idx - indexRef.current;
-      setManual(step >= 1 ? manualRef.current - step : 0);
       indexRef.current = idx;
       setCurrentIndex(idx);
       updateLockScreen(queueRef.current[idx]);
       persistSession(0);
     },
-    [persistSession, updateLockScreen, setManual]
+    [persistSession, updateLockScreen]
   );
 
   // ---- native events ------------------------------------------------------------------------
@@ -183,9 +172,8 @@ export function PlayerProvider({ children }) {
 
   // ---- loading a queue ----------------------------------------------------------------------
   const loadQueue = useCallback(
-    (list, index, { autoplay, position, manual = 0 } = {}) => {
+    (list, index, { autoplay, position } = {}) => {
       const win = windowAround(list, index);
-      setManual(Math.min(manual, win.list.length - win.index - 1));
       player.pause();
       player.clear();
       for (const t of win.list) player.add({ uri: t.uri, name: t.title });
@@ -199,7 +187,7 @@ export function PlayerProvider({ children }) {
       updateLockScreen(win.list[win.index]);
       persistSession(position ?? 0);
     },
-    [player, persistSession, updateLockScreen, setManual]
+    [player, persistSession, updateLockScreen]
   );
 
   // Android 13+ only shows the media notification (play/pause/next) if notifications are allowed.
@@ -208,34 +196,6 @@ export function PlayerProvider({ children }) {
     notifAsked.current = true;
     requestNotificationPermissionsAsync().catch(() => {});
   }, []);
-
-  /** The songs the user queued by hand (they sit right after the current song). */
-  const manualSongs = () =>
-    queueRef.current.slice(indexRef.current + 1, indexRef.current + 1 + manualRef.current);
-
-  /**
-   * Jump to queue position `qi`. Like Spotify, hand-queued songs are not skipped over: they move
-   * to just after the new song so they still play next.
-   */
-  const jumpTo = useCallback(
-    (qi) => {
-      const cur = indexRef.current;
-      const m = manualRef.current;
-      const insideQueuedBlock = qi > cur && qi <= cur + m;
-      if (!m || insideQueuedBlock) {
-        player.skipTo(qi);
-        player.play();
-        onIndexChanged(qi);
-        return;
-      }
-      const manual = manualSongs();
-      const rest = queueRef.current.filter((_, i) => i <= cur || i > cur + m);
-      const ti = qi > cur + m ? qi - m : qi;
-      const list = [...rest.slice(0, ti + 1), ...manual, ...rest.slice(ti + 1)];
-      loadQueue(list, ti, { autoplay: true, manual: m });
-    },
-    [player, onIndexChanged, loadQueue]
-  );
 
   /** Play `tracks` starting at `startIndex`. `src` describes where the list came from. */
   const playList = useCallback(
@@ -255,14 +215,14 @@ export function PlayerProvider({ children }) {
           if (qi === indexRef.current) {
             player.playing ? player.pause() : player.play();
           } else {
-            jumpTo(qi);
+            player.skipTo(qi);
+            player.play();
+            onIndexChanged(qi);
           }
           return;
         }
       }
 
-      // A new list keeps the hand-queued songs right after the chosen song (like Spotify).
-      const manual = manualSongs();
       sourceRef.current = src;
       setSource(src);
       originalRef.current = tracks;
@@ -273,10 +233,9 @@ export function PlayerProvider({ children }) {
         list = [target, ...shuffleArray(tracks.filter((_, i) => i !== startIndex))];
         idx = 0;
       }
-      if (manual.length) list = [...list.slice(0, idx + 1), ...manual, ...list.slice(idx + 1)];
-      loadQueue(list, idx, { autoplay: true, manual: manual.length });
+      loadQueue(list, idx, { autoplay: true });
     },
-    [shuffle, loadQueue, player, jumpTo, askNotificationPermission]
+    [shuffle, loadQueue, player, onIndexChanged, askNotificationPermission]
   );
 
   const shufflePlay = useCallback(
@@ -301,21 +260,6 @@ export function PlayerProvider({ children }) {
     persistSession(player.currentTime);
   }, [player, persistSession]);
 
-  /** Put a hand-queued song at `at` in both the native queue and ours. */
-  const insertAt = useCallback(
-    (track, at) => {
-      const q = queueRef.current;
-      const pos = Math.min(at, q.length);
-      if (pos >= q.length) player.add({ uri: track.uri, name: track.title });
-      else player.insert({ uri: track.uri, name: track.title }, pos);
-      const list = [...q];
-      list.splice(pos, 0, track);
-      setManual(manualRef.current + 1);
-      setQueueState(list);
-    },
-    [player, setManual, setQueueState]
-  );
-
   /** Play this song right after the current one. Returns 'started' if nothing was playing. */
   const playNext = useCallback(
     (track) => {
@@ -323,23 +267,33 @@ export function PlayerProvider({ children }) {
         playList([track], 0, { type: 'queue', id: track.id, title: 'Queue' });
         return 'started';
       }
-      insertAt(track, indexRef.current + 1);
+      const at = indexRef.current + 1;
+      player.insert({ uri: track.uri, name: track.title }, at);
+      const list = [...queueRef.current];
+      list.splice(at, 0, track);
+      const oi = originalRef.current.findIndex((t) => t.id === queueRef.current[indexRef.current]?.id);
+      const orig = [...originalRef.current];
+      orig.splice(oi + 1, 0, track);
+      originalRef.current = orig;
+      setQueueState(list);
       return 'queued';
     },
-    [playList, insertAt]
+    [player, playList, setQueueState]
   );
 
-  /** Add this song after the current song and any songs already queued by hand (like Spotify). */
+  /** Add this song to the end of the queue. */
   const addToQueue = useCallback(
     (track) => {
       if (!queueRef.current.length) {
         playList([track], 0, { type: 'queue', id: track.id, title: 'Queue' });
         return 'started';
       }
-      insertAt(track, indexRef.current + 1 + manualRef.current);
+      player.add({ uri: track.uri, name: track.title });
+      originalRef.current = [...originalRef.current, track];
+      setQueueState([...queueRef.current, track]);
       return 'queued';
     },
-    [playList, insertAt]
+    [player, playList, setQueueState]
   );
 
   /** Remove an upcoming song from the queue (the playing song can't be removed). */
@@ -347,20 +301,24 @@ export function PlayerProvider({ children }) {
     (index) => {
       // Only upcoming songs: removing earlier ones would shift the native current index.
       if (index <= indexRef.current || index >= queueRef.current.length) return;
-      if (index <= indexRef.current + manualRef.current) setManual(manualRef.current - 1);
+      const removed = queueRef.current[index];
       player.remove(index);
-      setQueueState(queueRef.current.filter((_, i) => i !== index));
+      const list = queueRef.current.filter((_, i) => i !== index);
+      originalRef.current = originalRef.current.filter((t) => t !== removed);
+      setQueueState(list);
     },
-    [player, setManual, setQueueState]
+    [player, setQueueState]
   );
 
   /** Jump to a song that is already in the queue. */
   const skipToIndex = useCallback(
     (index) => {
-      if (index < 0 || index >= queueRef.current.length || index === indexRef.current) return;
-      jumpTo(index);
+      if (index < 0 || index >= queueRef.current.length) return;
+      player.skipTo(index);
+      player.play();
+      onIndexChanged(index);
     },
-    [jumpTo]
+    [player, onIndexChanged]
   );
 
   const togglePlay = useCallback(() => {
@@ -393,18 +351,16 @@ export function PlayerProvider({ children }) {
     // Rebuild the upcoming order but keep the current song playing where it is.
     const wasPlaying = player.playing;
     const position = player.currentTime;
-    // Hand-queued songs stay right after the current one.
-    const manual = queueRef.current.slice(indexRef.current + 1, indexRef.current + 1 + manualRef.current);
     let list;
     let idx;
     if (nextShuffle) {
-      list = [current, ...manual, ...shuffleArray(original.filter((t) => t.id !== current.id))];
+      list = [current, ...shuffleArray(original.filter((t) => t.id !== current.id))];
       idx = 0;
     } else {
+      list = original;
       idx = Math.max(0, original.findIndex((t) => t.id === current.id));
-      list = [...original.slice(0, idx + 1), ...manual, ...original.slice(idx + 1)];
     }
-    loadQueue(list, idx, { autoplay: wasPlaying, position, manual: manual.length });
+    loadQueue(list, idx, { autoplay: wasPlaying, position });
   }, [shuffle, repeat, player, loadQueue]);
 
   const cycleRepeat = useCallback(() => {
@@ -433,14 +389,13 @@ export function PlayerProvider({ children }) {
       if (!list.length) return;
       const savedCurrent = s.queueIds[s.index];
       let idx = list.findIndex((t) => t.id === savedCurrent);
-      const sameCurrent = idx >= 0;
-      const position = sameCurrent ? s.position : 0;
+      const position = idx >= 0 ? s.position : 0;
       if (idx < 0) idx = 0;
       originalRef.current = (s.originalIds ?? s.queueIds).map((id) => trackMap.get(id)).filter(Boolean);
       sourceLenRef.current = s.sourceLen ?? originalRef.current.length;
       sourceRef.current = s.source ?? null;
       setSource(s.source ?? null);
-      loadQueue(list, idx, { autoplay: false, position, manual: sameCurrent ? s.manual ?? 0 : 0 });
+      loadQueue(list, idx, { autoplay: false, position });
     })();
   }, [trackMap, player, loadQueue]);
 
@@ -454,7 +409,6 @@ export function PlayerProvider({ children }) {
       shuffle,
       repeat,
       source,
-      manualCount,
       playList,
       shufflePlay,
       togglePlay,
@@ -469,7 +423,7 @@ export function PlayerProvider({ children }) {
       skipToIndex,
     }),
     [
-      player, queue, currentIndex, currentTrack, playing, shuffle, repeat, source, manualCount, playList,
+      player, queue, currentIndex, currentTrack, playing, shuffle, repeat, source, playList,
       shufflePlay, togglePlay, next, previous, seekTo, toggleShuffle, cycleRepeat,
       playNext, addToQueue, removeFromQueue, skipToIndex,
     ]

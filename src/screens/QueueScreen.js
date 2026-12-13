@@ -11,16 +11,11 @@ import { formatTime } from '../utils';
 /** "Up next": the songs that will play after the current one. */
 export default function QueueScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { queue, currentIndex, currentTrack, playing, skipToIndex, removeFromQueue, source, manualCount } = usePlayer();
+  const { queue, currentIndex, currentTrack, playing, skipToIndex, removeFromQueue, source } = usePlayer();
   const upcoming = queue.slice(currentIndex + 1).map((track, i) => ({ track, index: currentIndex + 1 + i }));
-  const firstFromSource = currentIndex + 1 + manualCount; // first row after the hand-queued songs
 
   const renderItem = useCallback(
     ({ item }) => (
-      <View>
-      {manualCount > 0 && item.index === firstFromSource ? (
-        <Text style={styles.section}>Next from {source?.title ?? 'Library'}</Text>
-      ) : null}
       <Pressable
         onPress={() => skipToIndex(item.index)}
         style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }]}
@@ -34,9 +29,8 @@ export default function QueueScreen({ navigation }) {
           <Ionicons name="close" size={20} color={colors.textMuted} />
         </Pressable>
       </Pressable>
-      </View>
     ),
-    [skipToIndex, removeFromQueue, manualCount, firstFromSource, source]
+    [skipToIndex, removeFromQueue]
   );
 
   return (
@@ -71,9 +65,7 @@ export default function QueueScreen({ navigation }) {
                 </View>
               </View>
               <Text style={styles.section}>
-                {manualCount > 0
-                  ? `Next in queue  ·  ${manualCount}`
-                  : `Up next${upcoming.length ? `  ·  ${upcoming.length}` : ''}`}
+                Up next{upcoming.length ? `  ·  ${upcoming.length}` : ''}
               </Text>
             </View>
           ) : null
