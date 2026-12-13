@@ -1,8 +1,7 @@
 import { Alert } from 'react-native';
-import { Asset } from 'expo-asset';
 import { Directory, File, Paths } from 'expo-file-system';
 import Share from 'react-native-share';
-import { artFor } from '../artwork';
+import { artworkFileUri } from '../artwork';
 
 /**
  * Sharing a song with its lofi artwork.
@@ -125,9 +124,9 @@ function buildTag({ title, artist, album, cover }) {
 // ---- public ---------------------------------------------------------------------------------
 
 async function artworkFile(track, dir) {
-  const asset = Asset.fromModule(artFor(track.id));
-  await asset.downloadAsync();
-  const src = new File(asset.localUri || asset.uri);
+  const uri = await artworkFileUri(track.id);
+  if (!uri) throw new Error('Artwork not available');
+  const src = new File(uri);
   const out = new File(dir, `${safeName(track.title)} - Lofi Music.jpg`);
   await src.copy(out);
   return out;
