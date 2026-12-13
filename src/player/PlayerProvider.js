@@ -1,13 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import { Asset } from 'expo-asset';
 import {
   createAudioPlaylist,
   requestNotificationPermissionsAsync,
   setAudioModeAsync,
   useAudioPlaylistStatus,
 } from 'expo-audio';
-import { artFor } from '../artwork';
+import { artworkFileUri } from '../artwork';
 import { useLibrary } from '../library/LibraryProvider';
 import { KEYS, loadJSON, saveJSON, shuffleArray } from '../utils';
 
@@ -26,16 +25,9 @@ const MAX_QUEUE = 500; // keeps the native queue light for very large libraries
 const REPEAT_TO_LOOP = { all: 'all', one: 'single', off: 'none' };
 const LOCK_SCREEN_OPTIONS = { showNextTrack: true, showPreviousTrack: true };
 
-const artUriCache = new Map();
 async function artworkUrlFor(track) {
-  const mod = artFor(track.id);
-  if (artUriCache.has(mod)) return artUriCache.get(mod);
   try {
-    const asset = Asset.fromModule(mod);
-    await asset.downloadAsync();
-    const uri = asset.localUri || asset.uri;
-    artUriCache.set(mod, uri);
-    return uri;
+    return (await artworkFileUri(track.id)) ?? undefined;
   } catch {
     return undefined;
   }
