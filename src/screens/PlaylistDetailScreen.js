@@ -3,7 +3,7 @@ import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLibrary } from '../library/LibraryProvider';
 import { usePlayer } from '../player/PlayerProvider';
-import { BottomSheet, PromptModal, SheetOption, useTrackActions } from '../components/Sheets';
+import { BottomSheet, PromptModal, SheetOption, useAfterClose, useTrackActions } from '../components/Sheets';
 import TrackRow from '../components/TrackRow';
 import { useBottomInset } from '../components/TabBar';
 import { EmptyState, GhostButton, GradientButton, PressableScale, Screen } from '../components/ui';
@@ -19,6 +19,12 @@ export default function PlaylistDetailScreen({ route, navigation }) {
   const bottomInset = useBottomInset();
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [afterClose, onMenuHidden] = useAfterClose();
+  // Dialogs can only open once the menu sheet is fully gone (iOS).
+  const closeMenuThen = (fn) => {
+    afterClose(fn);
+    setMenu(false);
+  };
 
   const playlist = playlists.find((p) => p.id === id);
   const tracks = useMemo(
@@ -86,33 +92,27 @@ export default function PlaylistDetailScreen({ route, navigation }) {
         }
       />
 
-      <BottomSheet visible={menu} onClose={() => setMenu(false)}>
-        <SheetOption
-          icon="create-outline"
-          label="Rename playlist"
-          onPress={() => {
-            setMenu(false);
-            setTimeout(() => setRenaming(true), 250);
-          }}
-        />
+      <BottomSheet visible={menu} onClose={() => setMenu(false)} onHidden={onMenuHidden}>
+        <SheetOption icon="create-outline" label="Rename playlist" onPress={() => closeMenuThen(() => setRenaming(true))} />
         <SheetOption
           icon="trash-outline"
           label="Delete playlist"
           danger
-          onPress={() => {
-            setMenu(false);
-            Alert.alert('Delete playlist?', `“${playlist.title}” will be deleted. Your songs stay in the library.`, [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Delete',
-                style: 'destructive',
-                onPress: () => {
-                  navigation.goBack();
-                  deletePlaylist(playlist.id);
+          onPress={() =>
+            closeMenuThen(() =>
+              Alert.alert('Delete playlist?', `“${playlist.title}” will be deleted. Your songs stay in the library.`, [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Delete',
+                  style: 'destructive',
+                  onPress: () => {
+                    navigation.goBack();
+                    deletePlaylist(playlist.id);
+                  },
                 },
-              },
-            ]);
-          }}
+              ])
+            )
+          }
         />
       </BottomSheet>
       <PromptModal

@@ -21,22 +21,74 @@ import { usePlayer } from '../player/PlayerProvider';
 import { colors, radius } from '../theme';
 import { Artwork, GradientButton } from './ui';
 
+/**
+ * Runs an action only after a BottomSheet has fully closed.
+ *
+ * iOS cannot present a file picker, share sheet, alert or another modal while a modal is still
+ * on screen or being dismissed; it silently ignores the request. So actions that open one of
+ * those must wait for the sheet's `onHidden`.
+ *
+ *   const [afterClose, onHidden] = useAfterClose();
+ *   afterClose(() => openPicker()); setVisible(false);
+ *   <BottomSheet visible={visible} onHidden={onHidden} />
+ */
+export function useAfterClose() {
+  const pending = useRef(null);
+  const afterClose = useCallback((fn) => {
+    pending.current = fn;
+  }, []);
+  const onHidden = useCallback(() => {
+    const fn = pending.current;
+    pending.current = null;
+    if (fn) fn();
+  }, []);
+  return [afterClose, onHidden];
+}
+
 /** Animated bottom sheet built on RN Modal (no extra native dependency). */
-export function BottomSheet({ visible, onClose, children }) {
+export function BottomSheet({ visible, onClose, onHidden, children }) {
   const insets = useSafeAreaInsets();
   const anim = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
+  const hiddenRef = useRef(onHidden);
+  hiddenRef.current = onHidden;
+  const hiddenTimer = useRef(null);
+
+  // Fires once per close: from the native dismiss event on iOS, with a timer as a fallback.
+  const notifyHidden = useCallback(() => {
+    if (!hiddenTimer.current) return;
+    clearTimeout(hiddenTimer.current);
+    hiddenTimer.current = null;
+    hiddenRef.current?.();
+  }, []);
 
   useEffect(() => {
-    if (visible) setMounted(true);
+    if (visible) {
+      clearTimeout(hiddenTimer.current);
+      hiddenTimer.current = null;
+      setMounted(true);
+    }
     Animated.spring(anim, { toValue: visible ? 1 : 0, useNativeDriver: true, bounciness: 2, speed: 18 }).start(
-      ({ finished }) => finished && !visible && setMounted(false)
+      ({ finished }) => {
+        if (!finished || visible) return;
+        setMounted(false);
+        hiddenTimer.current = setTimeout(notifyHidden, Platform.OS === 'ios' ? 400 : 0);
+      }
     );
-  }, [visible, anim]);
+  }, [visible, anim, notifyHidden]);
 
-  if (!mounted) return null;
+  useEffect(() => () => clearTimeout(hiddenTimer.current), []);
+
   return (
-    <Modal transparent visible statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={onClose}>
+    <Modal
+      transparent
+      visible={mounted}
+      onDismiss={notifyHidden}
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="none"
+      onRequestClose={onClose}
+    >
       <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: anim }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
       </Animated.View>
@@ -130,17 +182,19 @@ export function TrackActionsProvider({ children }) {
 
   const open = useCallback((track, opts = {}) => setState({ track, playlistId: opts.playlistId, mode: 'menu' }), []);
   const close = () => setState(null);
-
-  const share = (track, mode) => {
+  const [afterClose, onHidden] = useAfterClose();
+  // Close the sheet, then run `fn` once it is gone (needed for anything that opens a new screen).
+  const closeThen = (fn) => {
+    afterClose(fn);
     close();
-    // let the sheet finish closing before the system share menu opens
-    setTimeout(() => shareTrack(track, mode), 300);
   };
+
+  const share = (track, mode) => closeThen(() => shareTrack(track, mode));
 
   const addTo = (playlist) => {
     const added = lib.addToPlaylist(playlist.id, track.id);
-    close();
-    if (!added) Alert.alert('Already there', `This song is already in “${playlist.title}”.`);
+    if (added) close();
+    else closeThen(() => Alert.alert('Already there', `This song is already in “${playlist.title}”.`));
   };
 
   // Keep showing the last content while the sheet animates closed.
@@ -153,7 +207,7 @@ export function TrackActionsProvider({ children }) {
   return (
     <TrackActionsContext.Provider value={{ openTrackActions: open }}>
       {children}
-      <BottomSheet visible={!!state} onClose={close}>
+      <BottomSheet visible={!!state} onClose={close} onHidden={onHidden}>
         {track ? (
           <View style={styles.sheetHeader}>
             <Artwork source={artFor(track.id)} size={52} rounded={radius.sm} />
@@ -206,13 +260,14 @@ export function TrackActionsProvider({ children }) {
                 icon="trash-outline"
                 label="Delete from app"
                 danger
-                onPress={() => {
-                  close();
-                  Alert.alert('Delete song?', `“${track.title}” will be removed from Lofi Music.`, [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Delete', style: 'destructive', onPress: () => lib.deleteAppTrack(track) },
-                  ]);
-                }}
+                onPress={() =>
+                  closeThen(() =>
+                    Alert.alert('Delete song?', `“${track.title}” will be removed from Lofi Music.`, [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Delete', style: 'destructive', onPress: () => lib.deleteAppTrack(track) },
+                    ])
+                  )
+                }
               />
             ) : null}
           </View>
@@ -224,8 +279,7 @@ export function TrackActionsProvider({ children }) {
               label="New playlist…"
               onPress={() => {
                 const trackId = track.id;
-                close();
-                setTimeout(() => setPrompt({ trackId }), 250);
+                closeThen(() => setPrompt({ trackId }));
               }}
             />
             {lib.playlists.map((p) => (

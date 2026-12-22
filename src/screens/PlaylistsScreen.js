@@ -3,7 +3,7 @@ import { Alert, FlatList, StyleSheet, Text, useWindowDimensions, View } from 're
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLibrary } from '../library/LibraryProvider';
-import { BottomSheet, PromptModal, SheetOption } from '../components/Sheets';
+import { BottomSheet, PromptModal, SheetOption, useAfterClose } from '../components/Sheets';
 import { useBottomInset } from '../components/TabBar';
 import { Artwork, PressableScale, Screen } from '../components/ui';
 import { artFor, artForIndex } from '../artwork';
@@ -35,9 +35,14 @@ export function PlaylistCover({ playlist, size }) {
 export default function PlaylistsScreen({ navigation }) {
   const { playlists, createPlaylist, importPlaylistsBackup, exportPlaylistsBackup } = useLibrary();
   const [menu, setMenu] = useState(false);
-
-  const onImport = async () => {
+  const [afterClose, onMenuHidden] = useAfterClose();
+  // The file picker / share sheet can only open once the menu sheet is fully gone (iOS).
+  const closeMenuThen = (fn) => {
+    afterClose(fn);
     setMenu(false);
+  };
+
+  const restoreBackup = async () => {
     const r = await importPlaylistsBackup();
     if (r) {
       Alert.alert(
@@ -92,16 +97,9 @@ export default function PlaylistsScreen({ navigation }) {
           )
         }
       />
-      <BottomSheet visible={menu} onClose={() => setMenu(false)}>
-        <SheetOption icon="download-outline" label="Restore playlists from backup" onPress={onImport} />
-        <SheetOption
-          icon="share-outline"
-          label="Back up playlists"
-          onPress={() => {
-            setMenu(false);
-            setTimeout(exportPlaylistsBackup, 250);
-          }}
-        />
+      <BottomSheet visible={menu} onClose={() => setMenu(false)} onHidden={onMenuHidden}>
+        <SheetOption icon="download-outline" label="Restore playlists from backup" onPress={() => closeMenuThen(restoreBackup)} />
+        <SheetOption icon="share-outline" label="Back up playlists" onPress={() => closeMenuThen(exportPlaylistsBackup)} />
       </BottomSheet>
       <PromptModal
         visible={creating}
